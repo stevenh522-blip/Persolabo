@@ -8,10 +8,15 @@ export default function InterviewScreen() {
   const [allLoading, setAllLoading] = useState(false);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [error, setError] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
+  const [pastedImage, setPastedImage] = useState<string | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const allRef = useRef<HTMLDivElement>(null);
   const qRef = useRef<HTMLInputElement>(null);
   const qAllRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [guideStep, setGuideStep] = useState(0);
 
   useEffect(() => {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
@@ -20,13 +25,67 @@ export default function InterviewScreen() {
   const p = personas[currentIdx];
   const competitorStr = inputs.competitors.filter(c => c.name).map(c => `${c.name}: ${c.features}`).join(", ");
 
+  const startVoice = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: "audio/webm" });
+        const formData = new FormData();
+        formData.append("audio", blob, "recording.webm");
+        const res = await fetch("/api/voice", { method: "POST", body: formData });
+        const data = await res.json();
+        if (data.text && qRef.current) qRef.current.value = data.text;
+        stream.getTracks().forEach(t => t.stop());
+      };
+      recorder.start();
+      setMediaRecorder(recorder);
+      setIsRecording(true);
+    } catch (e) {
+      setError("マイクへのアクセスが拒否されました");
+    }
+  };
+
+  const stopVoice = () => {
+    mediaRecorder?.stop();
+    setIsRecording(false);
+    setMediaRecorder(null);
+  };
+
+  const handleScreenshot = async (file: File) => {
+    if (!file || !p) return;
+    const reader = new FileReader();
+    reader.onload = () => setPastedImage(reader.result as string);
+    reader.readAsDataURL(file);
+  };
+
   const askSingle = async () => {
     const q = qRef.current?.value?.trim();
-    if (!q || singleLoading || !p) return;
+    if ((!q && !pastedImage) || singleLoading || !p) return;
     if (qRef.current) qRef.current.value = "";
     setSingleLoading(true);
     setError("");
-    addMessage(currentIdx, { role: "user", content: q });
+
+    if (pastedImage) {
+      const base64 = pastedImage.split(",")[1];
+      addMessage(currentIdx, { role: "user", content: q ? `📸 ${q}` : "📸 このスクリーンショットについて教えてください" });
+      setPastedImage(null);
+      try {
+        const res = await fetch("/api/screenshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: base64, question: q, persona: p, product: inputs.product }),
+        });
+        const data = await res.json();
+        if (data.answer) addMessage(currentIdx, { role: "assistant", content: data.answer });
+      } catch (e) { setError(String(e)); }
+      setSingleLoading(false);
+      return;
+    }
+
+    addMessage(currentIdx, { role: "user", content: q! });
     try {
       const res = await fetch("/api/interview", {
         method: "POST",
@@ -36,9 +95,7 @@ export default function InterviewScreen() {
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       addMessage(currentIdx, { role: "assistant", content: data.answer });
-    } catch (e) {
-      setError(String(e));
-    }
+    } catch (e) { setError(String(e)); }
     setSingleLoading(false);
   };
 
@@ -77,9 +134,7 @@ export default function InterviewScreen() {
           </div>`;
         allRef.current.insertBefore(block, allRef.current.firstChild);
       }
-    } catch (e) {
-      setError(String(e));
-    }
+    } catch (e) { setError(String(e)); }
     setAllLoading(false);
   };
 
@@ -96,9 +151,7 @@ export default function InterviewScreen() {
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       setAnalysisText(data.analysis);
-    } catch (e) {
-      setError(String(e));
-    }
+    } catch (e) { setError(String(e)); }
     setAnalysisLoading(false);
   };
 
@@ -109,7 +162,6 @@ export default function InterviewScreen() {
     { n: 4, title: "価格反応確認", desc: "日常の支出と比較するよう誘導する", ex: "月額500円だったらどう思いますか？" },
     { n: 5, title: "競合比較", desc: "既存サービスとの違いを聞く", ex: "今使っている方法と比べてどう違いますか？" },
   ];
-  const [guideStep, setGuideStep] = useState(0);
 
   const s = { background: "#080810", color: "#e8e6f0", minHeight: "100vh", fontFamily: "sans-serif" };
 
@@ -117,7 +169,7 @@ export default function InterviewScreen() {
     <div style={s}>
       <div style={{ maxWidth: 960, margin: "0 auto", padding: "24px 20px" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-          <h1 style={{ fontSize: 22, fontWeight: 800 }}>persona<span style={{ color: "#6c63ff" }}>.</span></h1>
+          <h1 style={{ fontSize: 22, fontWeight: 800 }}>PersoLabo<span style={{ color: "#6c63ff" }}>.</span></h1>
           <button onClick={reset} style={{ padding: "6px 14px", background: "none", border: "1px solid #2e2e38", borderRadius: 6, color: "#605e80", fontSize: 12, cursor: "pointer" }}>← やり直す</button>
         </div>
 
@@ -174,14 +226,48 @@ export default function InterviewScreen() {
                 )}
               </div>
 
+              {pastedImage && (
+                <div style={{ marginBottom: 8, position: "relative", display: "inline-block" }}>
+                  <img src={pastedImage} alt="screenshot" style={{ maxHeight: 80, borderRadius: 6, border: "1px solid #2e2e38" }} />
+                  <button onClick={() => setPastedImage(null)}
+                    style={{ position: "absolute", top: -6, right: -6, width: 18, height: 18, borderRadius: "50%", background: "#ff6584", border: "none", color: "#fff", fontSize: 10, cursor: "pointer" }}>
+                    ✕
+                  </button>
+                </div>
+              )}
+
               <div style={{ display: "flex", gap: 8 }}>
-                <input ref={qRef} style={{ flex: 1, padding: "9px 12px", background: "#1a1a24", border: "1px solid #2e2e38", borderRadius: 8, color: "#e8e6f0", fontSize: 13 }}
-                  placeholder="質問を入力... (Enterで送信)"
-                  onKeyDown={e => e.key === "Enter" && askSingle()} />
+                <input ref={qRef}
+                  style={{ flex: 1, padding: "9px 12px", background: "#1a1a24", border: "1px solid #2e2e38", borderRadius: 8, color: "#e8e6f0", fontSize: 13 }}
+                  placeholder="質問を入力... (Enterで送信 / 画像貼り付け可)"
+                  onKeyDown={e => e.key === "Enter" && askSingle()}
+                  onPaste={(e) => {
+                    const items = e.clipboardData?.items;
+                    if (!items) return;
+                    for (const item of Array.from(items)) {
+                      if (item.type.startsWith("image/")) {
+                        e.preventDefault();
+                        const file = item.getAsFile();
+                        if (file) handleScreenshot(file);
+                        break;
+                      }
+                    }
+                  }}
+                />
                 <button onClick={askSingle} disabled={singleLoading}
                   style={{ padding: "0 16px", background: "#6c63ff", border: "none", borderRadius: 8, color: "#fff", fontSize: 13, cursor: "pointer", opacity: singleLoading ? 0.5 : 1 }}>
                   送信
                 </button>
+                <button onClick={isRecording ? stopVoice : startVoice}
+                  style={{ padding: "0 14px", background: isRecording ? "#ff6584" : "#1a1a24", border: `1px solid ${isRecording ? "#ff6584" : "#2e2e38"}`, borderRadius: 8, color: "#fff", fontSize: 13, cursor: "pointer" }}>
+                  {isRecording ? "⏹" : "🎤"}
+                </button>
+                <button onClick={() => fileInputRef.current?.click()}
+                  style={{ padding: "0 14px", background: "#1a1a24", border: "1px solid #2e2e38", borderRadius: 8, color: "#e8e6f0", fontSize: 13, cursor: "pointer" }}>
+                  📸
+                </button>
+                <input ref={fileInputRef} type="file" accept="image/*" style={{ display: "none" }}
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) handleScreenshot(f); }} />
               </div>
             </div>
 
